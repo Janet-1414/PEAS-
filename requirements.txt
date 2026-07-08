@@ -1,0 +1,8 @@
+streamlit>=1.59
+openai>=1.50
+numpy>=1.26
+reportlab>=5.0
+requests>=2.31
+beautifulsoup4>=4.12
+python-dotenv>=1.0
+pypdf>=4.0

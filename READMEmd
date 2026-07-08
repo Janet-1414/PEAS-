@@ -1,0 +1,165 @@
+# PEAS Funder Fit Assessment — Prototype
+
+Assesses fit between PEAS and a prospective funder, grounded in PEAS's own
+source materials and the funder's stated priorities. Built for the AI
+Innovation Officer practical assessment.
+
+## Setup (tonight, before the interview)
+
+```bash
+cd peas-fit-tool
+
+# Recommended: uv (fast, modern)
+uv venv
+uv pip install -r requirements.txt
+
+# Or plain venv/pip if you don't have uv installed
+python3 -m venv venv
+source venv/bin/activate        # Windows Git Bash: source venv/Scripts/activate
+pip install -r requirements.txt
+```
+
+### API key setup
+
+The app reads your OpenAI key from a local `.env` file — not a sidebar field —
+so a team could share one project-level key without everyone pasting their own
+into the UI.
+
+```bash
+cp .env.example .env
+```
+Then open `.env` and replace the placeholder with your real key:
+```
+OPENAI_API_KEY=sk-your-real-key-here
+```
+
+`.env` is in `.gitignore` — it never gets committed if this ever goes into
+version control. If the app starts and shows "No OPENAI_API_KEY found", it
+means `.env` is missing, misnamed, or not in the same folder as `app.py`.
+
+### Run it
+
+```bash
+streamlit run app.py
+```
+
+### Choosing a model
+
+The sidebar has a model dropdown — GPT-4o, GPT-4o mini, GPT-4.1, and GPT-4.1
+mini, all of which support the strict structured-JSON output this tool relies
+on. Switching models mid-session lets you compare quality vs. speed/cost live,
+which is worth demonstrating if it comes up — e.g. running the same funder
+through GPT-4o and GPT-4o mini and comparing how specific/grounded each
+output is.
+
+## First run
+
+The first time you click "Analyze Fit" (or the app loads with no existing
+`chroma_store/` folder), it will chunk and embed the three PEAS source
+documents and build a local Chroma collection. This takes a few seconds and
+only happens once — after that, `chroma_store/` persists it. If you edit the
+source docs in `data/`, use the "Rebuild knowledge base" button in the
+sidebar to re-index.
+
+## Test it tonight
+
+1. Run the app, paste your key.
+2. Funder name: `The Waterloo Foundation`
+3. Funder priorities — either:
+   - Paste in the **URL** field (e.g. `https://waterloofoundation.org.uk/worlddevelopmentapplications/`)
+     and click **Fetch page text** — it pulls the page's readable text into the box below for you
+     to review (nav/footer/scripts are stripped automatically). This doesn't feed straight into
+     analysis — you see and can edit the fetched text first, since scraped pages are sometimes
+     noisy or a site may be JS-rendered and return nothing useful.
+   - Or just paste guideline text directly, e.g.:
+   > World Development programme, Education theme. Priority: increasing
+   > enrolment and retention at primary and secondary level, especially for
+   > girls and young women. Prioritises countries ranked low or lower-medium
+   > on the UN Human Development Index. Grants typically £50k–£100k/year,
+   > up to 3 years.
+4. Click Analyze Fit. Check the recommendation and factors actually cite
+   PEAS's real figures (girls %, Uganda/Zambia, System Strengthening reach)
+   rather than something generic.
+5. Click Download PDF, open it, confirm the new branded look (deep olive
+   green header, cream key-factor cards, warm accent colors) renders correctly.
+6. Click "Generate outreach draft" — confirm it produces a specific email
+   referencing the actual key factors from the assessment, not a generic
+   template. Download the outreach PDF and check it too.
+7. Try the PDF upload: find or make a funder guidelines PDF, upload it,
+   click "Extract text from PDF". For a short PDF it should use the whole
+   thing; for a long one it should tell you it chunked the document and
+   pulled the most relevant sections.
+8. **Run the extension-task rehearsal**: paste in a *different* funder's
+   priorities (pick any real UK foundation) and confirm the tool adapts
+   without any code changes — this is the live curveball they've told you
+   to expect tomorrow.
+
+## Architecture, in case they ask
+
+- **Chunking**: fixed-size, word-count based (~600 words, 75-word overlap).
+  Deliberately not token-based via `tiktoken` — that library downloads its
+  encoding file from an external URL on first use, which is an unnecessary
+  live network dependency for a demo. Word-count chunking is a close proxy
+  with zero external calls.
+- **Embeddings**: OpenAI `text-embedding-3-small`.
+- **Vector store**: a plain in-memory numpy array with cosine similarity —
+  not ChromaDB. For a ~25-chunk corpus this is functionally identical
+  retrieval quality with none of the install risk: ChromaDB pulls in
+  `onnxruntime` and other C-extension dependencies that can trigger slow
+  source builds on newer Python versions (this bit us during setup —
+  `pip install` was hanging for 30+ minutes on Python 3.14 building
+  `chromadb`'s dependencies from source; swapping to numpy dropped install
+  time to under a minute). Embeddings are cached to `embedding_cache.json`
+  so the docs aren't re-embedded every run. At real organisational scale
+  (many more documents, persistence across restarts, concurrent users) I'd
+  move this to Chroma or a managed store like Pinecone — this is a
+  deliberate "right-sized and reliably installable for a 24h prototype"
+  choice, not a ceiling on the approach.
+- **Analysis**: OpenAI `gpt-4o`, called with `response_format=json_schema`
+  (strict mode) so the output shape is enforced by the API, not hoped for
+  via prompt instructions.
+- **Grounding**: every key factor in the output must cite which source
+  document it came from (`grounded_in`), and anything the model had to
+  infer due to missing information is listed separately under
+  `assumptions_made` rather than blended into the narrative.
+- **PDF export**: `reportlab` Platypus (structured document flow, not raw
+  canvas drawing) — same structured data that renders on screen renders
+  into the PDF. Branded with PEAS's own palette (deep olive/forest green,
+  warm amber, terracotta) pulled from their partnership pitch deck, not
+  generic traffic-light red/amber/green.
+- **Outreach draft**: a second structured-output call (`outreach.py`),
+  grounded in the same assessment result and PEAS evidence — not a generic
+  template, references the specific key factors already identified.
+  Downloadable as its own letterhead-style PDF.
+- **Funder PDF upload**: for large funder documents, the PDF is chunked the
+  same way the PEAS source docs are, embedded, and only the chunks most
+  relevant to "funding priorities / eligibility / guidelines" are surfaced
+  for review — real retrieval on the funder side too, not a blind
+  character-count truncation that could cut off the important part.
+
+## Files
+
+```
+peas-fit-tool/
+├── app.py               Streamlit UI — orchestrates the pipeline
+├── rag.py                Chunking, embedding, in-memory retrieval (numpy)
+├── analysis.py            OpenAI structured-output assessment call, model selection
+├── outreach.py           Outreach email draft generation, grounded in the assessment
+├── pdf_report.py        reportlab PDF generation (report + outreach letter), PEAS branding
+├── funder_fetch.py     Fetches & cleans a funder's guidelines page (optional, review-before-use)
+├── funder_pdf.py         Extracts & chunks/filters a funder PDF upload
+├── requirements.txt
+├── .env.example          Template — copy to .env and add your real key
+├── .gitignore
+├── .streamlit/
+│   └── config.toml       PEAS-branded dark green theme (not default Streamlit dark)
+└── data/                 Extracted text of the three PEAS source docs
+    ├── annual_report_2024.txt
+    ├── candidate_pack_2026.txt
+    └── partnership_pitch_deck.txt
+```
+
+Note: `embedding_cache.json` will appear in this folder after the first run —
+it's the cached embeddings of the PEAS docs so they aren't re-embedded every
+time you restart the app. It's gitignored. Delete it (or use "Rebuild
+knowledge base" in the sidebar) if you edit the source docs in `data/`.
