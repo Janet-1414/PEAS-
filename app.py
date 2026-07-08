@@ -19,9 +19,16 @@ Widget keys for the input form include a "form_id" counter that increments on Ne
 Session, which forces Streamlit to instantiate fresh widgets (this matters especially
 for the file uploader — simply clearing session_state does not reset an uploaded file,
 only swapping the widget's key does).
+
+History also persists to a local JSON file (session_history.json), since
+st.session_state alone is wiped on a page refresh — that only lives in the
+live browser connection. On Streamlit Cloud this survives a refresh but not
+a full app reboot/redeploy (ephemeral storage) — a production version would
+use a real database instead.
 """
 
 import os
+import json
 import streamlit as st
 from dotenv import load_dotenv
 
@@ -35,6 +42,30 @@ from outreach import generate_outreach
 load_dotenv()
 
 st.set_page_config(page_title="PEAS Funder Fit Assessment", page_icon="🎓", layout="wide")
+
+HISTORY_FILE = os.path.join(os.path.dirname(__file__), "session_history.json")
+
+
+def load_history_from_disk():
+    """History persisted to a local file survives a page refresh (which wipes
+    st.session_state, since that lives only in the live browser connection).
+    Falls back to an empty list if the file is missing or corrupted — a bad
+    history file should never crash the app."""
+    if os.path.exists(HISTORY_FILE):
+        try:
+            with open(HISTORY_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return []
+    return []
+
+
+def save_history_to_disk():
+    try:
+        with open(HISTORY_FILE, "w", encoding="utf-8") as f:
+            json.dump(st.session_state["history"], f)
+    except Exception:
+        pass  # persistence is a nice-to-have; never let a save failure break the UI
 
 
 def get_api_key():
@@ -50,7 +81,8 @@ def get_api_key():
         return None
 
 # ---------- Session state defaults ----------
-st.session_state.setdefault("history", [])
+if "history" not in st.session_state:
+    st.session_state["history"] = load_history_from_disk()
 st.session_state.setdefault("current_index", None)
 st.session_state.setdefault("form_id", 0)
 st.session_state.setdefault("funder_priorities_text", "")
@@ -240,6 +272,7 @@ if run_clicked:
             "funder_priorities_snapshot": funder_priorities,
         })
         st.session_state["current_index"] = len(st.session_state["history"]) - 1
+        save_history_to_disk()
 
 # ---------- Render currently selected result ----------
 idx = st.session_state["current_index"]
@@ -328,6 +361,7 @@ if idx is not None and 0 <= idx < len(st.session_state["history"]):
                     client, result, entry.get("funder_priorities_snapshot", ""), model=selected_model
                 )
             entry["outreach"] = outreach
+            save_history_to_disk()
 
         if entry.get("outreach"):
             outreach = entry["outreach"]
