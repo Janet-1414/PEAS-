@@ -36,6 +36,19 @@ load_dotenv()
 
 st.set_page_config(page_title="PEAS Funder Fit Assessment", page_icon="🎓", layout="wide")
 
+
+def get_api_key():
+    """Reads the key from a local .env (via os.environ) first, falling back to
+    Streamlit Cloud's secrets manager — so the same code works unmodified both
+    locally and once deployed, without needing a .env file in either case."""
+    key = os.environ.get("OPENAI_API_KEY")
+    if key:
+        return key
+    try:
+        return st.secrets["OPENAI_API_KEY"]
+    except Exception:
+        return None
+
 # ---------- Session state defaults ----------
 st.session_state.setdefault("history", [])
 st.session_state.setdefault("current_index", None)
@@ -105,12 +118,12 @@ with st.sidebar:
     st.markdown("---")
     rebuild = st.button("Rebuild knowledge base", help="Re-chunk and re-embed the PEAS source documents.")
 
-api_key = os.environ.get("OPENAI_API_KEY")
+api_key = get_api_key()
 
 if not api_key:
     st.error(
-        "No OPENAI_API_KEY found. Create a `.env` file in the project folder "
-        "(copy `.env.example` to `.env` and fill in your key) — see the README."
+        "No OPENAI_API_KEY found. Locally: create a `.env` file (copy `.env.example`) — see the "
+        "README. On Streamlit Cloud: add it under your app's Settings → Secrets."
     )
     st.stop()
 
