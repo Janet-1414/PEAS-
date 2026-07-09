@@ -21,10 +21,15 @@ for the file uploader — simply clearing session_state does not reset an upload
 only swapping the widget's key does).
 
 History also persists to a local JSON file (session_history.json), since
-st.session_state alone is wiped on a page refresh — that only lives in the
-live browser connection. On Streamlit Cloud this survives a refresh but not
-a full app reboot/redeploy (ephemeral storage) — a production version would
-use a real database instead.
+st.session_state alone is wiped on a page refresh. Clicking a history entry
+restores BOTH the result view and the input form. Each entry has a delete
+(✕) button — deleting correctly re-points current_index when the deleted
+entry shifts the positions of everything after it.
+
+The History sidebar section is rendered via a container created early (to
+keep its visual position near the top of the sidebar) but filled in late in
+the script, after Analyze Fit processing — otherwise a freshly created entry
+wouldn't appear (or be deletable) until the next unrelated interaction.
 """
 
 import os
@@ -101,6 +106,39 @@ def start_new_session():
     st.session_state["current_index"] = None
 
 
+def load_history_entry_into_form(real_index):
+    """Restore BOTH the result view and the input form to match a past
+    assessment — funder name, URL (if stored), and priorities text. Without
+    this, clicking a history entry only changed which result was shown below,
+    while the form above kept showing whatever was last typed — confusing,
+    since it looked like nothing happened."""
+    entry = st.session_state["history"][real_index]
+    fid = st.session_state["form_id"]
+    st.session_state[f"funder_name_input_{fid}"] = entry.get("funder_name", "")
+    st.session_state[f"funder_url_input_{fid}"] = entry.get("funder_url", "")
+    st.session_state["funder_priorities_text"] = entry.get("funder_priorities_snapshot", "")
+    st.session_state["current_index"] = real_index
+
+
+def delete_history_entry(real_index):
+    """Remove a history entry and keep current_index pointing at the right
+    thing afterward — deleting shifts every later index down by one, so a
+    naive delete-without-adjusting would silently make current_index point
+    at the wrong entry (or a now out-of-range one)."""
+    st.session_state["history"].pop(real_index)
+    current = st.session_state["current_index"]
+    if current is not None:
+        if current == real_index:
+            st.session_state["current_index"] = None
+        elif current > real_index:
+            st.session_state["current_index"] = current - 1
+    save_history_to_disk()
+
+
+# form_id must be read before the sidebar, since history clicks need it to
+# target the currently-active form widgets.
+form_id = st.session_state["form_id"]
+
 # ---------- Sidebar ----------
 with st.sidebar:
     st.markdown("### Session")
@@ -109,22 +147,13 @@ with st.sidebar:
 
     st.markdown("---")
     st.markdown("### History")
-    if not st.session_state["history"]:
-        st.caption("No assessments yet this session.")
-    else:
-        for i, entry in enumerate(reversed(st.session_state["history"])):
-            real_index = len(st.session_state["history"]) - 1 - i
-            rec = entry["result"].get("recommendation", "N/A")
-            score = entry["result"].get("fit_score")
-            label = f"{entry['funder_name']}"
-            sub = f"{rec}" + (f" · {score}/10" if score is not None else "")
-            is_current = st.session_state["current_index"] == real_index
-            if st.button(
-                f"{'▸ ' if is_current else ''}{label}\n{sub}",
-                key=f"history_btn_{real_index}",
-                use_container_width=True,
-            ):
-                st.session_state["current_index"] = real_index
+    # This container is created here so History keeps its visual position near the
+    # top of the sidebar, but it's filled in further down the script (after the
+    # Analyze Fit logic runs) — see render_history_sidebar() below. Filling it here
+    # instead would show stale data: a script run that just appended a new
+    # assessment wouldn't reflect that new entry in the sidebar until the *next*
+    # interaction, since this point in the script executes before that append does.
+    history_container = st.container()
 
     st.markdown("---")
     st.markdown("### Model")
@@ -150,7 +179,43 @@ with st.sidebar:
     st.markdown("---")
     rebuild = st.button("Rebuild knowledge base", help="Re-chunk and re-embed the PEAS source documents.")
 
+
+def render_history_sidebar():
+    """Renders into history_container, which was positioned near the top of the
+    sidebar but is deliberately filled late in the script — see the comment above
+    history_container's creation for why."""
+    with history_container:
+        if not st.session_state["history"]:
+            st.caption("No assessments yet this session.")
+        else:
+            for i, entry in enumerate(reversed(st.session_state["history"])):
+                real_index = len(st.session_state["history"]) - 1 - i
+                rec = entry["result"].get("recommendation", "N/A")
+                score = entry["result"].get("fit_score")
+                label = f"{entry['funder_name']}"
+                sub = f"{rec}" + (f" · {score}/10" if score is not None else "")
+                is_current = st.session_state["current_index"] == real_index
+                row_col, del_col = st.columns([5, 1])
+                with row_col:
+                    st.button(
+                        f"{'▸ ' if is_current else ''}{label}\n{sub}",
+                        key=f"history_btn_{real_index}",
+                        use_container_width=True,
+                        on_click=load_history_entry_into_form,
+                        args=(real_index,),
+                    )
+                with del_col:
+                    st.button(
+                        "✕",
+                        key=f"history_del_{real_index}",
+                        help=f"Delete {entry['funder_name']} from history",
+                        on_click=delete_history_entry,
+                        args=(real_index,),
+                    )
+
+
 api_key = get_api_key()
+
 
 if not api_key:
     st.error(
@@ -171,8 +236,6 @@ st.caption(
     "Prototype — assesses fit between PEAS and a prospective funder, grounded in PEAS's own "
     "source materials and the funder's stated priorities."
 )
-
-form_id = st.session_state["form_id"]
 
 col1, col2 = st.columns([1, 1])
 with col1:
@@ -266,6 +329,7 @@ if run_clicked:
 
         st.session_state["history"].append({
             "funder_name": funder_name.strip(),
+            "funder_url": funder_url.strip(),
             "result": result,
             "chunks": chunks,
             "outreach": None,
@@ -273,6 +337,11 @@ if run_clicked:
         })
         st.session_state["current_index"] = len(st.session_state["history"]) - 1
         save_history_to_disk()
+
+# Render the History sidebar container now — after any Analyze Fit processing
+# above has had a chance to run, so a freshly created entry (and its delete
+# button) is visible immediately, not one interaction later.
+render_history_sidebar()
 
 # ---------- Render currently selected result ----------
 idx = st.session_state["current_index"]
